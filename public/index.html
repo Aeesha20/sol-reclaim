@@ -262,6 +262,7 @@
         <div class="slip-body">
           <div class="ledger-head">
             <span>Zero-Balance Account</span>
+            <button type="button" onclick="toggleSelectAll()" style="background:none;border:none;color:var(--cobalt);font:inherit;font-weight:800;cursor:pointer;text-transform:uppercase;">Select All / Clear</button>
             <span>Refund</span>
           </div>
           <div id="cleanMsg" class="clean-note" style="display:none;">
@@ -390,6 +391,30 @@
     function getSelectedPubkeys() {
       return Array.from(document.querySelectorAll(".row-cb:checked")).map((el) => el.value);
     }
+    function toggleSelectAll() {
+      const cbs = Array.from(document.querySelectorAll(".row-cb"));
+      const allOn = cbs.length > 0 && cbs.every((c) => c.checked);
+      cbs.forEach((c) => { c.checked = !allOn; });
+      refreshSelectedTotals();
+    }
+
+    function markAccountsClaimed(sig) {
+      const claimed = new Set((preparedMeta && preparedMeta.accounts || []).map((a) => a.pubkey));
+      scannedAccounts = scannedAccounts.filter((a) => !claimed.has(a.pubkey));
+      document.querySelectorAll(".ledger-row").forEach((row) => {
+        const cb = row.querySelector(".row-cb");
+        if (cb && claimed.has(cb.value)) row.remove();
+      });
+      refreshSelectedTotals();
+      if (scannedAccounts.length === 0) {
+        document.getElementById("cleanMsg").style.display = "block";
+        document.getElementById("prepareBtn").style.display = "none";
+      }
+      const ok = document.getElementById("slipOk");
+      ok.innerHTML = 'CLAIMED! Signature: <a href="https://solscan.io/tx/' + encodeURIComponent(sig) + '" target="_blank" rel="noopener noreferrer">' + shortAddr(sig) + " ↗</a>";
+      ok.style.display = "block";
+    }
+
     function refreshSelectedTotals() {
       const sel = new Set(getSelectedPubkeys());
       let lamports = 0;
@@ -611,8 +636,7 @@
           });
           const sig = res && (res.signature || res);
           if (!sig) throw new Error("Wallet did not return a signature.");
-          ok.innerHTML = 'CLAIMED! Signature: <a href="https://solscan.io/tx/' + encodeURIComponent(sig) + '" target="_blank" rel="noopener noreferrer">' + shortAddr(sig) + " ↗</a>";
-          ok.style.display = "block"; btn.style.display = "none";
+          markAccountsClaimed(sig);
         } catch (e) {
           err.textContent = "CLAIM STOPPED: " + (e.message || "Signing cancelled.");
           err.style.display = "block";
@@ -656,9 +680,7 @@
           throw new Error("This wallet does not support Solana transaction signing.");
         }
 
-        ok.innerHTML = 'CLAIMED! Signature: <a href="https://solscan.io/tx/' + encodeURIComponent(signature) + '" target="_blank" rel="noopener noreferrer">' + shortAddr(signature) + " ↗</a>";
-        ok.style.display = "block";
-        btn.style.display = "none";
+        markAccountsClaimed(signature);
       } catch (e) {
         err.textContent = "CLAIM STOPPED: " + (e.message || "Signing cancelled.");
         err.style.display = "block";

@@ -237,7 +237,7 @@ fn decode_pubkey(addr: &str) -> Result<[u8; 32], String> {
 
 fn encode_compact_u16(out: &mut Vec<u8>, mut val: usize) {
     loop {
-        let mut elem = (val & 0x7f) as u8;
+        let elem = (val & 0x7f) as u8;
         val >>= 7;
         if val == 0 { out.push(elem); break; }
         out.push(elem | 0x80);

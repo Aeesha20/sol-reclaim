@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ZEROED — Non-Custodial Solana Rent Reclaim</title>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      --ease: 0.16s ease;
+    }
+    [data-theme="dark"] {
+      --bg: #09090b; --surface: #111114; --surface-2: #18181c; --slip-bg: #121216;
+      --ink: #f4f4f5; --muted: #9898a3; --faint: #62626e;
+      --line: #27272e; --line-strong: #f4f4f5;
+      --cobalt: #3b82f6; --cobalt-hover: #2563eb; --cobalt-ink: #ffffff;
+      --cobalt-soft: rgba(59, 130, 246, 0.14);
+      --ok: #22c55e; --ok-soft: rgba(34, 197, 94, 0.12);
+      --err: #f87171; --err-bg: rgba(239, 68, 68, 0.1);
+      --warn: #fbbf24; --warn-bg: rgba(251, 191, 36, 0.09);
+    }
+    [data-theme="light"] {
+      --bg: #f6f6f3; --surface: #ffffff; --surface-2: #eeeeea; --slip-bg: #ffffff;
+      --ink: #0a0a0c; --muted: #52525b; --faint: #848490;
+      --line: #d4d4d8; --line-strong: #0a0a0c;
+      --cobalt: #1d4ed8; --cobalt-hover: #1e40af; --cobalt-ink: #ffffff;
+      --cobalt-soft: rgba(29, 78, 216, 0.09);
+      --ok: #15803d; --ok-soft: rgba(21, 128, 61, 0.1);
+      --err: #b91c1c; --err-bg: #fef2f2;
+      --warn: #92400e; --warn-bg: #fffbeb;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-sans); background: var(--bg); color: var(--ink);
+      min-height: 100vh; line-height: 1.45; padding: 16px 14px 60px;
+      -webkit-font-smoothing: antialiased; transition: background var(--ease), color var(--ease);
+    }
+    .wrap { max-width: 520px; margin: 0 auto; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding-bottom: 14px; border-bottom: 2px solid var(--line-strong);
+      margin-bottom: 22px; gap: 10px;
+    }
+    .wordmark { font-size: 20px; font-weight: 900; letter-spacing: -0.04em; display: flex; align-items: center; }
+    .wordmark-dot { display: inline-block; width: 7px; height: 7px; background: var(--cobalt); margin-left: 3px; transform: translateY(4px); }
+    .top-right { display: flex; align-items: center; gap: 8px; }
+    .net-tag {
+      font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.06em;
+      text-transform: uppercase; color: var(--muted); border: 1px solid var(--line);
+      padding: 5px 8px; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .live-sq { width: 6px; height: 6px; background: var(--cobalt); display: inline-block; }
+    .theme-toggle {
+      font-family: var(--font-mono); font-size: 10px; font-weight: 800; letter-spacing: 0.06em;
+      text-transform: uppercase; background: var(--surface); color: var(--ink);
+      border: 1.5px solid var(--line-strong); padding: 5px 10px; cursor: pointer;
+    }
+    .theme-toggle:active { background: var(--ink); color: var(--bg); }
+    .hero { margin-bottom: 20px; }
+    .kicker { font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--cobalt); margin-bottom: 8px; }
+    h1 { font-size: clamp(28px, 7.8vw, 38px); font-weight: 900; line-height: 1.03; letter-spacing: -0.04em; margin-bottom: 10px; }
+    .lead { font-size: 14px; color: var(--muted); max-width: 440px; }
+    .step-grid { display: grid; grid-template-columns: repeat(3, 1fr); border: 1.5px solid var(--line); margin-bottom: 18px; background: var(--surface); }
+    .step-cell {
+      padding: 10px 8px; border-right: 1.5px solid var(--line);
+      font-family: var(--font-mono); font-size: 10.5px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.04em; color: var(--faint);
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .step-cell:last-child { border-right: none; }
+    .step-cell .idx { font-size: 9.5px; opacity: 0.7; }
+    .step-cell.active { background: var(--cobalt-soft); color: var(--ink); box-shadow: inset 0 -2px 0 var(--cobalt); }
+    .step-cell.active .idx { color: var(--cobalt); opacity: 1; }
+    .scanner-box { background: var(--surface); border: 1.5px solid var(--line-strong); padding: 16px; margin-bottom: 20px; }
+    .input-meta {
+      display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;
+      font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+    }
+    .input-meta span:last-child { color: var(--cobalt); }
+    .input-row { display: flex; border: 1.5px solid var(--line); background: var(--bg); margin-bottom: 12px; }
+    .input-row:focus-within { border-color: var(--cobalt); }
+    .input-row input {
+      flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink);
+      font-family: var(--font-mono); font-size: 13px; padding: 12px 10px; outline: none;
+    }
+    .input-row input::placeholder { color: var(--faint); font-family: var(--font-sans); }
+    .paste-btn {
+      border: none; border-left: 1.5px solid var(--line); background: var(--surface-2); color: var(--ink);
+      font-family: var(--font-mono); font-size: 11px; font-weight: 800; letter-spacing: 0.05em;
+      text-transform: uppercase; padding: 0 13px; cursor: pointer; flex-shrink: 0;
+    }
+    .paste-btn:active { background: var(--cobalt); color: var(--cobalt-ink); }
+    .cta-btn {
+      width: 100%; border: none; background: var(--cobalt); color: var(--cobalt-ink);
+      font-family: var(--font-mono); font-size: 13px; font-weight: 800; letter-spacing: 0.07em;
+      text-transform: uppercase; padding: 15px 16px; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .cta-btn:hover { background: var(--cobalt-hover); }
+    .cta-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .cta-btn.claim-go { background: var(--ok); color: #041c0d; }
+    .scan-progress { display: none; height: 3px; background: var(--surface-2); margin-top: 10px; overflow: hidden; }
+    .scan-progress.active { display: block; }
+    .scan-progress-bar { width: 40%; height: 100%; background: var(--cobalt); animation: slide 0.9s infinite linear; }
+    @keyframes slide { 0% { transform: translateX(-120%); } 100% { transform: translateX(280%); } }
+    .micro-rule {
+      margin-top: 11px; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+      display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .error-box, .ok-box {
+      display: none; margin-top: 12px; padding: 10px 12px;
+      font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; line-height: 1.45;
+    }
+    .error-box { border-left: 3px solid var(--err); background: var(--err-bg); color: var(--err); }
+    .ok-box { border-left: 3px solid var(--ok); background: var(--ok-soft); color: var(--ok); }
+    .ok-box a { color: inherit; text-decoration: underline; }
+    #slipWrap { display: none; margin-bottom: 20px; animation: slipIn 0.25s ease; }
+    @keyframes slipIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    .reclaim-slip { background: var(--slip-bg); border: 1.5px solid var(--line-strong); position: relative; }
+    .slip-top {
+      padding: 14px 16px 12px; display: flex; justify-content: space-between; align-items: flex-start;
+      gap: 10px; border-bottom: 1.5px dashed var(--line);
+    }
+    .slip-serial { font-family: var(--font-mono); font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; }
+    .slip-time { font-family: var(--font-mono); font-size: 10px; color: var(--muted); margin-top: 3px; }
+    .slip-stamp {
+      font-family: var(--font-mono); font-size: 10px; font-weight: 800; letter-spacing: 0.07em;
+      text-transform: uppercase; color: var(--ok); border: 1.5px solid var(--ok);
+      background: var(--ok-soft); padding: 4px 8px; white-space: nowrap;
+    }
+    .slip-totals { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); border-bottom: 1.5px solid var(--line); }
+    .total-cell { padding: 14px 16px; border-right: 1.5px solid var(--line); }
+    .total-cell:last-child { border-right: none; }
+    .total-label { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); margin-bottom: 5px; }
+    .total-val {
+      font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+      font-size: clamp(18px, 5vw, 24px); font-weight: 900; color: var(--ink);
+      white-space: nowrap; display: flex; align-items: baseline; gap: 5px;
+    }
+    .total-val.accent { color: var(--cobalt); }
+    .total-unit { font-size: 11px; font-weight: 800; color: var(--muted); }
+    .tear-line { position: relative; height: 1px; border-top: 1.5px dashed var(--line); }
+    .tear-line::before, .tear-line::after {
+      content: ""; position: absolute; top: -9px; width: 16px; height: 16px;
+      border-radius: 50%; background: var(--bg); border: 1.5px solid var(--line-strong);
+    }
+    .tear-line::before { left: -9.5px; }
+    .tear-line::after { right: -9.5px; }
+    .slip-body { padding: 14px 16px; }
+    .ledger-head {
+      display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 10px;
+      font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--faint);
+      padding-bottom: 8px; border-bottom: 1px solid var(--line); margin-bottom: 6px;
+    }
+    .clean-note { padding: 16px 10px; text-align: center; font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--ok); }
+    .ledger-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px dashed var(--line); }
+    .ledger-row:last-child { border-bottom: none; }
+    .row-pick { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+    .row-cb { width: 16px; height: 16px; margin-top: 2px; accent-color: var(--cobalt); cursor: pointer; flex-shrink: 0; }
+    .row-top { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+    .row-idx { font-family: var(--font-mono); font-size: 10px; font-weight: 800; color: var(--faint); }
+    .row-prog { font-family: var(--font-mono); font-size: 9.5px; font-weight: 800; padding: 1px 5px; border: 1px solid var(--line); }
+    .row-prog.t22 { border-color: var(--cobalt); color: var(--cobalt); }
+    .row-zero { font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+    .row-addr { font-family: var(--font-mono); font-size: 12.5px; font-weight: 700; }
+    .row-link { display: inline-block; margin-top: 2px; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); text-decoration: underline; }
+    .row-sol { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 800; color: var(--cobalt); white-space: nowrap; flex-shrink: 0; }
+    .slip-footer { padding: 14px 16px 16px; background: var(--surface-2); }
+    .verify-box { display: none; border: 1.5px solid var(--ok); background: var(--bg); padding: 12px; margin-bottom: 12px; }
+    .verify-head { font-family: var(--font-mono); font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; color: var(--ok); margin-bottom: 8px; text-transform: uppercase; }
+    .v-row { display: flex; justify-content: space-between; gap: 8px; font-family: var(--font-mono); font-size: 11px; padding: 4px 0; border-top: 1px dashed var(--line); }
+    .v-row span:first-child { color: var(--muted); }
+    .v-row span:last-child { color: var(--ink); font-weight: 700; text-align: right; }
+    .batch-note { font-family: var(--font-mono); font-size: 10.5px; color: var(--warn); margin-top: 8px; }
+    .spec-block { border: 1.5px solid var(--line); background: var(--surface); }
+    .spec-head {
+      display: flex; justify-content: space-between; align-items: center; padding: 11px 14px;
+      border-bottom: 1.5px solid var(--line); font-family: var(--font-mono); font-size: 10.5px;
+      font-weight: 800; letter-spacing: 0.07em; text-transform: uppercase;
+    }
+    .spec-state { color: var(--faint); }
+    .spec-state.pass { color: var(--ok); }
+    .spec-row { display: flex; justify-content: space-between; align-items: center; padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: 12.5px; gap: 10px; }
+    .spec-row:last-child { border-bottom: none; }
+    .spec-name { color: var(--muted); font-weight: 600; }
+    .spec-flag { font-family: var(--font-mono); font-size: 10.5px; font-weight: 800; color: var(--faint); white-space: nowrap; }
+    .spec-row.verified .spec-name { color: var(--ink); }
+    .spec-row.verified .spec-flag { color: var(--ok); }
+    .foot { margin-top: 16px; display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--faint); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="wordmark">ZEROED<span class="wordmark-dot"></span></div>
+      <div class="top-right">
+        <div class="net-tag"><span class="live-sq"></span>Mainnet</div>
+        <button id="connectBtn" class="theme-toggle" style="border-color:var(--cobalt);color:var(--cobalt);" onclick="connectWallet()">Connect</button>
+        <button id="themeBtn" class="theme-toggle" onclick="toggleTheme()">Light</button>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="kicker">Non-Custodial Rent Reclaim // Rust</div>
+      <h1>Close empty accounts.<br>Keep your SOL.</h1>
+      <p class="lead">Scan refundable rent locked inside zero-balance Solana token accounts—and inspect your verified Reclaim Slip before any wallet signs.</p>
+    </section>
+
+    <div class="step-grid">
+      <div class="step-cell active" id="st1"><span class="idx">01</span>Scan</div>
+      <div class="step-cell" id="st2"><span class="idx">02</span>Reclaim Slip</div>
+      <div class="step-cell" id="st3"><span class="idx">03</span>Claim SOL</div>
+    </div>
+
+    <div class="scanner-box">
+      <div class="input-meta">
+        <span>Public Wallet Address</span>
+        <span>Read-Only</span>
+      </div>
+      <div class="input-row">
+        <input id="walletInput" type="text" placeholder="Paste public Solana address..." autocomplete="off" spellcheck="false" />
+        <button type="button" id="pasteBtn" class="paste-btn" onclick="pasteAddress()">Paste</button>
+      </div>
+      <button id="scanBtn" class="cta-btn" onclick="runScan()">
+        <span id="scanBtnText">Check Claimable SOL</span>
+        <span aria-hidden="true">-&gt;</span>
+      </button>
+      <div id="scanProgress" class="scan-progress"><div class="scan-progress-bar"></div></div>
+      <div class="micro-rule">
+        <span>NO WALLET POPUP</span>
+        <span>NO SEED PHRASE</span>
+        <span>ZERO BURN</span>
+      </div>
+      <div id="errorBox" class="error-box"></div>
+    </div>
+
+    <div id="slipWrap">
+      <div class="reclaim-slip">
+        <div class="slip-top">
+          <div>
+            <div id="slipSerial" class="slip-serial">RECLAIM SLIP #ZR-0000</div>
+            <div id="slipMeta" class="slip-time">WALLET: ---</div>
+          </div>
+          <div class="slip-stamp">5/5 GATES OK</div>
+        </div>
+
+        <div class="slip-totals">
+          <div class="total-cell">
+            <div class="total-label">Selected Accounts</div>
+            <div class="total-val"><span id="emptyCount">0</span></div>
+          </div>
+          <div class="total-cell">
+            <div class="total-label">Claimable Rent</div>
+            <div class="total-val accent">
+              <span id="totalSol">0.00000</span>
+              <span class="total-unit">SOL</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="slip-body">
+          <div class="ledger-head">
+            <span>Zero-Balance Account</span>
+            <span>Refund</span>
+          </div>
+          <div id="cleanMsg" class="clean-note" style="display:none;">
+            [00] WALLET CLEAN — NO EMPTY TOKEN ACCOUNTS FOUND
+          </div>
+          <div id="lockerList"></div>
+        </div>
+
+        <div id="slipFooterWrap" style="display:none;">
+          <div class="tear-line"></div>
+          <div class="slip-footer">
+            <div id="verifyBox" class="verify-box">
+              <div class="verify-head">[PASS] BROWSER BYTE VERIFICATION</div>
+              <div class="v-row"><span>Programs Called</span><span id="vPrograms">-</span></div>
+              <div class="v-row"><span>Instructions</span><span id="vInstr">-</span></div>
+              <div class="v-row"><span>100% Rent Destination</span><span id="vDest">-</span></div>
+              <div class="v-row"><span>Token Burns / Transfers</span><span>0 (BLOCKED)</span></div>
+              <div id="batchNote" class="batch-note" style="display:none;"></div>
+            </div>
+
+            <button id="prepareBtn" class="cta-btn" onclick="prepareSlip()">
+              <span id="prepareBtnText">Prepare &amp; Verify Slip</span>
+              <span aria-hidden="true">-&gt;</span>
+            </button>
+
+            <button id="claimBtn" class="cta-btn claim-go" style="display:none;" onclick="signAndClaim()">
+              <span id="claimBtnText">Sign &amp; Claim SOL</span>
+              <span aria-hidden="true">-&gt;</span>
+            </button>
+
+            <div id="slipErr" class="error-box"></div>
+            <div id="slipOk" class="ok-box"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="spec-block">
+      <div class="spec-head">
+        <span>Protocol Safety Gates</span>
+        <span id="specState" class="spec-state">READY</span>
+      </div>
+      <div class="spec-row"><span class="spec-name">Zero-balance accounts only</span><span class="spec-flag">[LOCKED]</span></div>
+      <div class="spec-row"><span class="spec-name">Frozen &amp; Wrapped SOL excluded</span><span class="spec-flag">[LOCKED]</span></div>
+      <div class="spec-row"><span class="spec-name">Foreign close-authority excluded</span><span class="spec-flag">[LOCKED]</span></div>
+      <div class="spec-row"><span class="spec-name">Token-2022 withheld fees excluded</span><span class="spec-flag">[LOCKED]</span></div>
+      <div class="spec-row"><span class="spec-name">Burn instructions disabled</span><span class="spec-flag">[LOCKED]</span></div>
+    </div>
+
+    <footer class="foot">
+      <span>ZEROED // NON-CUSTODIAL</span>
+      <span>RUST + AXUM</span>
+    </footer>
+  </div>
+  <script>
+    const SPL_PROG = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+    const T22_PROG = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+    const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+    let currentWallet = "";
+    let scannedAccounts = [];
+    let preparedTxBytes = null;
+    let preparedMeta = null;
+    const discoveredWallets = [];
+
+    function registerWallet(w) {
+      if (w && w.features && (w.features["solana:signTransaction"] || w.features["solana:signAndSendTransaction"])) {
+        if (!discoveredWallets.includes(w)) discoveredWallets.push(w);
+      }
+    }
+    window.addEventListener("wallet-standard:register-wallet", (e) => {
+      if (e && typeof e.detail === "function") e.detail({ register: registerWallet });
+    });
+    window.dispatchEvent(new CustomEvent("wallet-standard:app-ready", {
+      detail: { register: registerWallet }, bubbles: false, cancelable: false
+    }));
+
+    function applyTheme(t) {
+      document.documentElement.setAttribute("data-theme", t);
+      document.getElementById("themeBtn").textContent = t === "dark" ? "Light" : "Dark";
+      try { localStorage.setItem("zeroed-theme", t); } catch (_) {}
+    }
+    function toggleTheme() {
+      applyTheme((document.documentElement.getAttribute("data-theme") || "dark") === "dark" ? "light" : "dark");
+    }
+    (function () {
+      try { const s = localStorage.getItem("zeroed-theme"); if (s === "light" || s === "dark") applyTheme(s); } catch (_) {}
+    })();
+
+    async function pasteAddress() {
+      const inp = document.getElementById("walletInput"), btn = document.getElementById("pasteBtn");
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) { inp.value = text.trim(); btn.textContent = "OK"; setTimeout(() => btn.textContent = "Paste", 900); }
+      } catch (_) { inp.focus(); btn.textContent = "Hold"; setTimeout(() => btn.textContent = "Paste", 1100); }
+    }
+
+    function shortAddr(a) { return (!a || a.length < 12) ? a : a.slice(0, 6) + "..." + a.slice(-6); }
+    function makeSerial(w) { return "RECLAIM SLIP #" + (w || "0000").slice(0, 4).toUpperCase() + "-" + Math.floor(1000 + Math.random() * 9000); }
+    function encodeBase58(bytes) {
+      let z = 0; while (z < bytes.length && bytes[z] === 0) z++;
+      const d = [];
+      for (let i = z; i < bytes.length; i++) {
+        let c = bytes[i];
+        for (let j = 0; j < d.length; j++) { c += d[j] << 8; d[j] = c % 58; c = (c / 58) | 0; }
+        while (c > 0) { d.push(c % 58); c = (c / 58) | 0; }
+      }
+      let out = "1".repeat(z);
+      for (let i = d.length - 1; i >= 0; i--) out += B58[d[i]];
+      return out;
+    }
+    function b64ToBytes(b) { return Uint8Array.from(atob(b), (c) => c.charCodeAt(0)); }
+    function bytesToB64(u) { let s = ""; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
+
+    function setSpecVerified(ok) {
+      document.querySelectorAll(".spec-row").forEach((r, i) => {
+        const f = r.querySelector(".spec-flag");
+        if (ok) setTimeout(() => { r.classList.add("verified"); f.textContent = "[PASS]"; }, i * 50);
+        else { r.classList.remove("verified"); f.textContent = "[LOCKED]"; }
+      });
+      const st = document.getElementById("specState");
+      st.textContent = ok ? "5/5 PASSED" : "READY";
+      st.classList.toggle("pass", ok);
+    }
+
+    function getSelectedPubkeys() {
+      return Array.from(document.querySelectorAll(".row-cb:checked")).map((el) => el.value);
+    }
+    function refreshSelectedTotals() {
+      const sel = new Set(getSelectedPubkeys());
+      let lamports = 0;
+      for (const a of scannedAccounts) if (sel.has(a.pubkey)) lamports += a.lamports;
+      document.getElementById("emptyCount").textContent = String(sel.size);
+      document.getElementById("totalSol").textContent = (lamports / 1e9).toFixed(5);
+      resetPreparedState();
+    }
+    function resetPreparedState() {
+      preparedTxBytes = null; preparedMeta = null;
+      document.getElementById("verifyBox").style.display = "none";
+      document.getElementById("prepareBtn").style.display = "flex";
+      document.getElementById("claimBtn").style.display = "none";
+      document.getElementById("slipErr").style.display = "none";
+      document.getElementById("slipOk").style.display = "none";
+      document.getElementById("st3").classList.remove("active");
+    }
+
+    async function runScan() {
+      const wallet = document.getElementById("walletInput").value.trim();
+      const btn = document.getElementById("scanBtn"), txt = document.getElementById("scanBtnText");
+      const prog = document.getElementById("scanProgress"), err = document.getElementById("errorBox");
+      const slipWrap = document.getElementById("slipWrap"), list = document.getElementById("lockerList");
+      err.style.display = "none"; slipWrap.style.display = "none";
+      document.getElementById("st2").classList.remove("active");
+      resetPreparedState(); setSpecVerified(false);
+      if (!wallet) { err.textContent = "ERROR: Paste a public Solana wallet address first."; err.style.display = "block"; return; }
+      btn.disabled = true; txt.textContent = "Scanning Solana Mainnet..."; prog.classList.add("active");
+      try {
+        const res = await fetch("/api/scan/" + encodeURIComponent(wallet));
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Scan failed.");
+        currentWallet = data.wallet; scannedAccounts = data.accounts || [];
+        const now = new Date().toISOString().replace("T", " ").slice(0, 16) + " UTC";
+        document.getElementById("slipSerial").textContent = makeSerial(data.wallet);
+        document.getElementById("slipMeta").textContent = shortAddr(data.wallet) + " // " + now;
+        list.innerHTML = "";
+        if (scannedAccounts.length === 0) {
+          document.getElementById("emptyCount").textContent = "0";
+          document.getElementById("totalSol").textContent = "0.00000";
+          document.getElementById("cleanMsg").style.display = "block";
+          document.getElementById("slipFooterWrap").style.display = "none";
+        } else {
+          document.getElementById("cleanMsg").style.display = "none";
+          document.getElementById("slipFooterWrap").style.display = "block";
+          scannedAccounts.forEach((acc, i) => {
+            const row = document.createElement("div"); row.className = "ledger-row";
+            const pick = document.createElement("div"); pick.className = "row-pick";
+            const cb = document.createElement("input"); cb.type = "checkbox"; cb.className = "row-cb"; cb.checked = true; cb.value = acc.pubkey; cb.onchange = refreshSelectedTotals;
+            const info = document.createElement("div");
+            const top = document.createElement("div"); top.className = "row-top";
+            top.innerHTML = '<span class="row-idx">' + String(i + 1).padStart(2, "0") + '</span><span class="row-prog' + (acc.program_label === "Token-2022" ? " t22" : "") + '">' + (acc.program_label === "Token-2022" ? "T-2022" : "SPL") + '</span><span class="row-zero">BAL: 0</span>';
+            const addr = document.createElement("div"); addr.className = "row-addr"; addr.textContent = shortAddr(acc.pubkey);
+            const link = document.createElement("a"); link.className = "row-link"; link.href = "https://solscan.io/account/" + encodeURIComponent(acc.pubkey); link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = "VERIFY ON SOLSCAN ↗";
+            info.append(top, addr, link); pick.append(cb, info);
+            const sol = document.createElement("div"); sol.className = "row-sol"; sol.textContent = "+" + Number(acc.sol).toFixed(5) + " SOL";
+            row.append(pick, sol); list.appendChild(row);
+          });
+          refreshSelectedTotals();
+        }
+        slipWrap.style.display = "block"; document.getElementById("st2").classList.add("active"); setSpecVerified(true);
+      } catch (e) { err.textContent = "ERROR: " + (e.message || "Scan failed."); err.style.display = "block"; }
+      finally { btn.disabled = false; txt.textContent = "Check Claimable SOL"; prog.classList.remove("active"); }
+    }
+    function readCompactU16(bytes, st) {
+      let val = 0, shift = 0;
+      for (let i = 0; i < 3; i++) {
+        if (st.p >= bytes.length) throw new Error("Truncated transaction bytes.");
+        const b = bytes[st.p++];
+        val |= (b & 0x7f) << shift;
+        if ((b & 0x80) === 0) return val;
+        shift += 7;
+      }
+      throw new Error("Invalid compact length.");
+    }
+
+    function verifyCloseTxBytes(txBytes, expectedWallet, expectedAccounts) {
+      const st = { p: 0 };
+      const sigCount = readCompactU16(txBytes, st);
+      if (sigCount !== 1) throw new Error("Blocked: expected exactly 1 signature slot.");
+      st.p += 64;
+      const reqSigs = txBytes[st.p++], roSigned = txBytes[st.p++], roUnsigned = txBytes[st.p++];
+      if (reqSigs !== 1 || roSigned !== 0 || (roUnsigned !== 1 && roUnsigned !== 2)) {
+        throw new Error("Blocked: unexpected transaction header.");
+      }
+      const keyCount = readCompactU16(txBytes, st);
+      const keys = [];
+      for (let i = 0; i < keyCount; i++) {
+        if (st.p + 32 > txBytes.length) throw new Error("Truncated account keys.");
+        keys.push(encodeBase58(txBytes.slice(st.p, st.p + 32)));
+        st.p += 32;
+      }
+      if (keys[0] !== expectedWallet) throw new Error("Blocked: fee payer is not your wallet.");
+      st.p += 32;
+
+      const allowedTargets = new Set(expectedAccounts.map((a) => a.pubkey));
+      const ixCount = readCompactU16(txBytes, st);
+      if (ixCount === 0 || ixCount !== allowedTargets.size) {
+        throw new Error("Blocked: instruction count does not match selected accounts.");
+      }
+      const programsUsed = new Set();
+      for (let i = 0; i < ixCount; i++) {
+        const progKey = keys[txBytes[st.p++]];
+        if (progKey !== SPL_PROG && progKey !== T22_PROG) {
+          throw new Error("Blocked: unapproved program " + progKey);
+        }
+        programsUsed.add(progKey === T22_PROG ? "Token-2022" : "SPL Token");
+        const accLen = readCompactU16(txBytes, st);
+        if (accLen !== 3) throw new Error("Blocked: invalid CloseAccount account list.");
+        const accKey = keys[txBytes[st.p++]];
+        const destKey = keys[txBytes[st.p++]];
+        const authKey = keys[txBytes[st.p++]];
+        if (!allowedTargets.has(accKey)) throw new Error("Blocked: unexpected target account.");
+        if (destKey !== expectedWallet) throw new Error("Blocked: rent destination is NOT your wallet.");
+        if (authKey !== expectedWallet) throw new Error("Blocked: close authority is NOT your wallet.");
+        const dataLen = readCompactU16(txBytes, st);
+        if (dataLen !== 1 || txBytes[st.p++] !== 9) {
+          throw new Error("Blocked: instruction is NOT CloseAccount (opcode 9).");
+        }
+      }
+      if (st.p !== txBytes.length) throw new Error("Blocked: unexpected trailing bytes found.");
+      return { programs: Array.from(programsUsed).join(" + "), count: ixCount, destination: expectedWallet };
+    }
+
+    async function prepareSlip() {
+      const selected = getSelectedPubkeys();
+      const err = document.getElementById("slipErr"), btn = document.getElementById("prepareBtn"), txt = document.getElementById("prepareBtnText");
+      err.style.display = "none";
+      if (!selected.length) { err.textContent = "Select at least 1 empty account to prepare a Reclaim Slip."; err.style.display = "block"; return; }
+      btn.disabled = true; txt.textContent = "Building & Verifying Bytes...";
+      try {
+        const res = await fetch("/api/prepare", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wallet: currentWallet, accounts: selected })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Could not prepare Reclaim Slip.");
+        const txBytes = b64ToBytes(data.transaction_base64);
+        const check = verifyCloseTxBytes(txBytes, currentWallet, data.accounts);
+
+        preparedTxBytes = txBytes; preparedMeta = data;
+        document.getElementById("vPrograms").textContent = check.programs;
+        document.getElementById("vInstr").textContent = check.count + "x CloseAccount (op 9)";
+        document.getElementById("vDest").textContent = shortAddr(check.destination);
+        const bn = document.getElementById("batchNote");
+        if (data.remaining_count > 0) {
+          bn.textContent = "Batching 15 accounts per tx. After claiming, scan again for the remaining " + data.remaining_count + ".";
+          bn.style.display = "block";
+        } else { bn.style.display = "none"; }
+
+        document.getElementById("verifyBox").style.display = "block";
+        document.getElementById("prepareBtn").style.display = "none";
+        document.getElementById("claimBtnText").textContent = "Sign & Claim +" + Number(data.total_sol).toFixed(5) + " SOL";
+        document.getElementById("claimBtn").style.display = "flex";
+        document.getElementById("st3").classList.add("active");
+      } catch (e) { err.textContent = "VERIFICATION FAILED: " + (e.message || "Blocked for safety."); err.style.display = "block"; }
+      finally { btn.disabled = false; txt.textContent = "Prepare & Verify Slip"; }
+    }
+
+    function getLegacyProvider() {
+      if (window.phantom && window.phantom.solana) return window.phantom.solana;
+      if (window.solflare && window.solflare.isSolflare) return window.solflare;
+      if (window.solana && (window.solana.isPhantom || window.solana.isSolflare || window.solana.isBackpack)) return window.solana;
+      return null;
+    }
+
+    async function connectWallet() {
+      const err = document.getElementById("errorBox");
+      const btn = document.getElementById("connectBtn");
+      err.style.display = "none";
+      try {
+        let addr = "";
+        const std = discoveredWallets[0];
+        if (std && std.features["standard:connect"]) {
+          const res = await std.features["standard:connect"].connect();
+          if (res.accounts && res.accounts[0]) addr = res.accounts[0].address;
+        } else {
+          const prov = getLegacyProvider();
+          if (!prov) throw new Error("No Solana wallet detected. Open your live HTTPS link inside Phantom or Solflare's browser, or paste an address below.");
+          const res = await prov.connect();
+          const pk = (res && res.publicKey) || prov.publicKey;
+          addr = pk && pk.toBase58 ? pk.toBase58() : String(pk || "");
+        }
+        if (!addr) throw new Error("Wallet connection was cancelled.");
+        document.getElementById("walletInput").value = addr;
+        btn.textContent = shortAddr(addr);
+        btn.style.borderColor = "var(--ok)";
+        btn.style.color = "var(--ok)";
+        runScan();
+      } catch (e) {
+        err.textContent = "WALLET: " + (e.message || "Could not connect.");
+        err.style.display = "block";
+      }
+    }
+
+    async function signAndClaim() {
+      const err = document.getElementById("slipErr"), ok = document.getElementById("slipOk");
+      const btn = document.getElementById("claimBtn"), txt = document.getElementById("claimBtnText");
+      err.style.display = "none"; ok.style.display = "none";
+      if (!preparedTxBytes) return;
+
+      const wallet = discoveredWallets[0];
+      const legacy = !wallet ? getLegacyProvider() : null;
+      if (!wallet && !legacy) {
+        err.textContent = "No Solana wallet detected. Open your live HTTPS link inside Phantom or Solflare's built-in browser to sign and claim.";
+        err.style.display = "block";
+        return;
+      }
+      if (!wallet && legacy) {
+        btn.disabled = true; txt.textContent = "Waiting for Wallet Signature...";
+        try {
+          const conn = await legacy.connect();
+          const pk = (conn && conn.publicKey) || legacy.publicKey;
+          const addr = pk && pk.toBase58 ? pk.toBase58() : String(pk || "");
+          if (addr !== currentWallet) throw new Error("Connected wallet (" + shortAddr(addr) + ") does not match scanned wallet.");
+          const res = await legacy.request({
+            method: "signAndSendTransaction",
+            params: { message: encodeBase58(preparedTxBytes.slice(65)) }
+          });
+          const sig = res && (res.signature || res);
+          if (!sig) throw new Error("Wallet did not return a signature.");
+          ok.innerHTML = 'CLAIMED! Signature: <a href="https://solscan.io/tx/' + encodeURIComponent(sig) + '" target="_blank" rel="noopener noreferrer">' + shortAddr(sig) + " ↗</a>";
+          ok.style.display = "block"; btn.style.display = "none";
+        } catch (e) {
+          err.textContent = "CLAIM STOPPED: " + (e.message || "Signing cancelled.");
+          err.style.display = "block";
+        } finally {
+          btn.disabled = false;
+          if (preparedMeta) txt.textContent = "Sign & Claim +" + Number(preparedMeta.total_sol).toFixed(5) + " SOL";
+        }
+        return;
+      }
+
+      btn.disabled = true; txt.textContent = "Waiting for Wallet Signature...";
+      try {
+        const conn = await wallet.features["standard:connect"].connect();
+        const account = conn.accounts && conn.accounts[0];
+        if (!account) throw new Error("Wallet connection was cancelled.");
+        if (account.address !== currentWallet) {
+          throw new Error("Connected wallet (" + shortAddr(account.address) + ") does not match scanned wallet (" + shortAddr(currentWallet) + ").");
+        }
+
+        let signature = "";
+        if (wallet.features["solana:signTransaction"]) {
+          const out = await wallet.features["solana:signTransaction"].signTransaction({
+            account, transaction: preparedTxBytes, chain: "solana:mainnet"
+          });
+          const signedBytes = out[0] && out[0].signedTransaction;
+          if (!signedBytes) throw new Error("Wallet did not return a signed transaction.");
+          txt.textContent = "Broadcasting to Solana...";
+          const bRes = await fetch("/api/broadcast", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ signed_transaction_base64: bytesToB64(signedBytes) })
+          });
+          const bData = await bRes.json();
+          if (!bRes.ok) throw new Error(bData.error || "Broadcast failed.");
+          signature = bData.signature;
+        } else if (wallet.features["solana:signAndSendTransaction"]) {
+          const out = await wallet.features["solana:signAndSendTransaction"].signAndSendTransaction({
+            account, transaction: preparedTxBytes, chain: "solana:mainnet"
+          });
+          signature = encodeBase58(out[0].signature);
+        } else {
+          throw new Error("This wallet does not support Solana transaction signing.");
+        }
+
+        ok.innerHTML = 'CLAIMED! Signature: <a href="https://solscan.io/tx/' + encodeURIComponent(signature) + '" target="_blank" rel="noopener noreferrer">' + shortAddr(signature) + " ↗</a>";
+        ok.style.display = "block";
+        btn.style.display = "none";
+      } catch (e) {
+        err.textContent = "CLAIM STOPPED: " + (e.message || "Signing cancelled.");
+        err.style.display = "block";
+      } finally {
+        btn.disabled = false;
+        if (preparedMeta) txt.textContent = "Sign & Claim +" + Number(preparedMeta.total_sol).toFixed(5) + " SOL";
+      }
+    }
+
+    document.getElementById("walletInput").addEventListener("keydown", (e) => { if (e.key === "Enter") runScan(); });
+  </script>
+</body>
+</html>

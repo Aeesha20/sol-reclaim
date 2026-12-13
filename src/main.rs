@@ -13,8 +13,12 @@ use tower_http::cors::{Any, CorsLayer};
 
 const SPL_TOKEN_PROGRAM: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const TOKEN_2022_PROGRAM: &str = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+const COMPUTE_BUDGET_PROGRAM: &str = "ComputeBudget111111111111111111111111111111";
 const MAX_ACCOUNTS_PER_TX: usize = 15;
 const CLOSE_ACCOUNT_OPCODE: u8 = 9;
+const SET_CU_LIMIT_OPCODE: u8 = 2;
+const SET_CU_PRICE_OPCODE: u8 = 3;
+const BASE_TX_FEE_LAMPORTS: u64 = 5_000;
 
 struct AppState { client: reqwest::Client, rpc_url: String }
 
@@ -31,13 +35,22 @@ struct ScanResponse {
 }
 
 #[derive(Deserialize)]
-struct PrepareRequest { wallet: String, accounts: Option<Vec<String>> }
+struct PrepareRequest {
+    wallet: String,
+    accounts: Option<Vec<String>>,
+    priority_tier: Option<String>,
+}
 
 #[derive(Serialize)]
 struct PrepareResponse {
     wallet: String, blockhash: String, transaction_base64: String,
     included_count: usize, remaining_count: usize,
-    total_lamports: u64, total_sol: f64, accounts: Vec<EmptyAccount>,
+    total_lamports: u64, total_sol: f64,
+    priority_tier: String,
+    compute_unit_limit: u32,
+    compute_unit_price_micro_lamports: u64,
+    estimated_fee_lamports: u64,
+    accounts: Vec<EmptyAccount>,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +66,14 @@ type ApiError = (StatusCode, Json<ErrorResponse>);
 
 fn api_err(status: StatusCode, msg: impl Into<String>) -> ApiError {
     (status, Json(ErrorResponse { error: msg.into() }))
+}
+
+fn resolve_priority_tier(tier: Option<&str>) -> (&'static str, u64) {
+    match tier.unwrap_or("normal").to_ascii_lowercase().as_str() {
+        "fast" => ("fast", 500_000),
+        "turbo" => ("turbo", 2_000_000),
+        _ => ("normal", 0),
+    }
 }
 
 #[tokio::main]
@@ -133,20 +154,30 @@ async fn prepare_reclaim(
     let batch: Vec<EmptyAccount> = filtered.into_iter().take(MAX_ACCOUNTS_PER_TX).collect();
     let remaining_count = total_eligible.saturating_sub(batch.len());
 
+    let (tier_label, cu_price) = resolve_priority_tier(req.priority_tier.as_deref());
+    let cu_limit: u32 = if cu_price > 0 { 10_000 + (batch.len() as u32) * 6_000 } else { 0 };
+    let priority_lamports = ((cu_limit as u128 * cu_price as u128) / 1_000_000) as u64;
+    let estimated_fee_lamports = BASE_TX_FEE_LAMPORTS + priority_lamports;
+
     let bh_res = rpc_call(&state.client, &state.rpc_url, "getLatestBlockhash", json!([{ "commitment": "confirmed" }]))
         .await.map_err(|m| api_err(StatusCode::BAD_GATEWAY, m))?;
     let blockhash = bh_res["value"]["blockhash"].as_str()
         .ok_or_else(|| api_err(StatusCode::BAD_GATEWAY, "Solana did not return a blockhash."))?
         .to_string();
 
-    let tx_bytes = build_close_accounts_tx(&wallet, &batch, &blockhash)
+    let tx_bytes = build_close_accounts_tx(&wallet, &batch, &blockhash, cu_limit, cu_price)
         .map_err(|m| api_err(StatusCode::INTERNAL_SERVER_ERROR, m))?;
     let total_lamports: u64 = batch.iter().map(|a| a.lamports).sum();
 
     Ok(Json(PrepareResponse {
         wallet, blockhash, transaction_base64: BASE64.encode(&tx_bytes),
         included_count: batch.len(), remaining_count, total_lamports,
-        total_sol: total_lamports as f64 / 1_000_000_000.0, accounts: batch,
+        total_sol: total_lamports as f64 / 1_000_000_000.0,
+        priority_tier: tier_label.to_string(),
+        compute_unit_limit: cu_limit,
+        compute_unit_price_micro_lamports: cu_price,
+        estimated_fee_lamports,
+        accounts: batch,
     }))
 }
 
@@ -244,7 +275,13 @@ fn encode_compact_u16(out: &mut Vec<u8>, mut val: usize) {
     }
 }
 
-fn build_close_accounts_tx(wallet: &str, accounts: &[EmptyAccount], blockhash: &str) -> Result<Vec<u8>, String> {
+fn build_close_accounts_tx(
+    wallet: &str,
+    accounts: &[EmptyAccount],
+    blockhash: &str,
+    cu_limit: u32,
+    cu_price_micro_lamports: u64,
+) -> Result<Vec<u8>, String> {
     let mut keys = vec![decode_pubkey(wallet)?];
     let (mut uses_spl, mut uses_t22) = (false, false);
     let mut targets = Vec::with_capacity(accounts.len());
@@ -256,9 +293,15 @@ fn build_close_accounts_tx(wallet: &str, accounts: &[EmptyAccount], blockhash: &
         if is_t22 { uses_t22 = true; } else { uses_spl = true; }
         targets.push((idx, is_t22));
     }
-    let (mut ro_unsigned, mut spl_idx, mut t22_idx) = (0u8, None, None);
+
+    let (mut ro_unsigned, mut spl_idx, mut t22_idx, mut cb_idx) = (0u8, None, None, None);
     if uses_spl { spl_idx = Some(keys.len() as u8); keys.push(decode_pubkey(SPL_TOKEN_PROGRAM)?); ro_unsigned += 1; }
     if uses_t22 { t22_idx = Some(keys.len() as u8); keys.push(decode_pubkey(TOKEN_2022_PROGRAM)?); ro_unsigned += 1; }
+    if cu_price_micro_lamports > 0 {
+        cb_idx = Some(keys.len() as u8);
+        keys.push(decode_pubkey(COMPUTE_BUDGET_PROGRAM)?);
+        ro_unsigned += 1;
+    }
 
     let mut tx = Vec::with_capacity(512);
     encode_compact_u16(&mut tx, 1);
@@ -267,7 +310,26 @@ fn build_close_accounts_tx(wallet: &str, accounts: &[EmptyAccount], blockhash: &
     encode_compact_u16(&mut tx, keys.len());
     for k in &keys { tx.extend_from_slice(k); }
     tx.extend_from_slice(&decode_pubkey(blockhash)?);
-    encode_compact_u16(&mut tx, targets.len());
+
+    let ix_count = targets.len() + if cb_idx.is_some() { 2 } else { 0 };
+    encode_compact_u16(&mut tx, ix_count);
+
+    if let Some(cb) = cb_idx {
+        // SetComputeUnitLimit(u32) -> [2, u32 LE]
+        tx.push(cb);
+        encode_compact_u16(&mut tx, 0);
+        encode_compact_u16(&mut tx, 5);
+        tx.push(SET_CU_LIMIT_OPCODE);
+        tx.extend_from_slice(&cu_limit.to_le_bytes());
+
+        // SetComputeUnitPrice(u64) -> [3, u64 LE]
+        tx.push(cb);
+        encode_compact_u16(&mut tx, 0);
+        encode_compact_u16(&mut tx, 9);
+        tx.push(SET_CU_PRICE_OPCODE);
+        tx.extend_from_slice(&cu_price_micro_lamports.to_le_bytes());
+    }
+
     for (acc_idx, is_t22) in targets {
         let p_idx = if is_t22 { t22_idx.ok_or("Missing T22 index")? } else { spl_idx.ok_or("Missing SPL index")? };
         tx.push(p_idx);

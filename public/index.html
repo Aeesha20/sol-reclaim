@@ -274,11 +274,21 @@
         <div id="slipFooterWrap" style="display:none;">
           <div class="tear-line"></div>
           <div class="slip-footer">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;font-family:var(--font-mono);font-size:11px;">
+              <span style="color:var(--muted);font-weight:700;text-transform:uppercase;">Priority Fee</span>
+              <select id="prioritySelect" onchange="resetPreparedState()" style="background:var(--bg);color:var(--ink);border:1.5px solid var(--line);padding:6px 8px;font-family:var(--font-mono);font-size:11px;font-weight:700;">
+                <option value="normal">Normal (Base Fee)</option>
+                <option value="fast">Fast (500k µLamports/CU)</option>
+                <option value="turbo">Turbo (2M µLamports/CU)</option>
+              </select>
+            </div>
+
             <div id="verifyBox" class="verify-box">
               <div class="verify-head">[PASS] BROWSER BYTE VERIFICATION</div>
               <div class="v-row"><span>Programs Called</span><span id="vPrograms">-</span></div>
               <div class="v-row"><span>Instructions</span><span id="vInstr">-</span></div>
               <div class="v-row"><span>100% Rent Destination</span><span id="vDest">-</span></div>
+              <div class="v-row"><span>Compute Budget / Fee</span><span id="vFee">-</span></div>
               <div class="v-row"><span>Token Burns / Transfers</span><span>0 (BLOCKED)</span></div>
               <div id="batchNote" class="batch-note" style="display:none;"></div>
             </div>
@@ -320,6 +330,9 @@
   <script>
     const SPL_PROG = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
     const T22_PROG = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+    const CB_PROG = "ComputeBudget111111111111111111111111111111";
+    const PRIORITY_MICRO_LAMPORTS = { normal: 0, fast: 500000, turbo: 2000000 };
+    const MAX_SAFE_CU_PRICE = 5000000n;
     const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
     let currentWallet = "";
@@ -479,6 +492,7 @@
       } catch (e) { err.textContent = "ERROR: " + (e.message || "Scan failed."); err.style.display = "block"; }
       finally { btn.disabled = false; txt.textContent = "Check Claimable SOL"; prog.classList.remove("active"); }
     }
+
     function readCompactU16(bytes, st) {
       let val = 0, shift = 0;
       for (let i = 0; i < 3; i++) {
@@ -491,13 +505,13 @@
       throw new Error("Invalid compact length.");
     }
 
-    function verifyCloseTxBytes(txBytes, expectedWallet, expectedAccounts) {
+    function verifyCloseTxBytes(txBytes, expectedWallet, expectedAccounts, expectedCuPrice) {
       const st = { p: 0 };
       const sigCount = readCompactU16(txBytes, st);
       if (sigCount !== 1) throw new Error("Blocked: expected exactly 1 signature slot.");
       st.p += 64;
       const reqSigs = txBytes[st.p++], roSigned = txBytes[st.p++], roUnsigned = txBytes[st.p++];
-      if (reqSigs !== 1 || roSigned !== 0 || (roUnsigned !== 1 && roUnsigned !== 2)) {
+      if (reqSigs !== 1 || roSigned !== 0 || roUnsigned < 1 || roUnsigned > 3) {
         throw new Error("Blocked: unexpected transaction header.");
       }
       const keyCount = readCompactU16(txBytes, st);
@@ -511,36 +525,80 @@
       st.p += 32;
 
       const allowedTargets = new Set(expectedAccounts.map((a) => a.pubkey));
+      const seenTargets = new Set();
+      const expectCb = expectedCuPrice > 0;
       const ixCount = readCompactU16(txBytes, st);
-      if (ixCount === 0 || ixCount !== allowedTargets.size) {
-        throw new Error("Blocked: instruction count does not match selected accounts.");
+      if (ixCount === 0 || ixCount !== allowedTargets.size + (expectCb ? 2 : 0)) {
+        throw new Error("Blocked: instruction count does not match selected accounts and priority tier.");
       }
+
       const programsUsed = new Set();
+      const view = new DataView(txBytes.buffer, txBytes.byteOffset, txBytes.byteLength);
+      let seenCuLimit = false, seenCuPrice = false, cuLimit = 0, cuPrice = 0n;
+
       for (let i = 0; i < ixCount; i++) {
         const progKey = keys[txBytes[st.p++]];
-        if (progKey !== SPL_PROG && progKey !== T22_PROG) {
+        if (progKey === CB_PROG) {
+          if (!expectCb) throw new Error("Blocked: unexpected ComputeBudget instruction.");
+          const accLen = readCompactU16(txBytes, st);
+          if (accLen !== 0) throw new Error("Blocked: ComputeBudget instruction must take 0 accounts.");
+          const dataLen = readCompactU16(txBytes, st);
+          const op = txBytes[st.p++];
+          if (op === 2 && dataLen === 5) {
+            if (seenCuLimit) throw new Error("Blocked: duplicate SetComputeUnitLimit.");
+            seenCuLimit = true;
+            cuLimit = view.getUint32(st.p, true);
+            st.p += 4;
+            if (cuLimit === 0 || cuLimit > 1400000) throw new Error("Blocked: invalid compute unit limit.");
+          } else if (op === 3 && dataLen === 9) {
+            if (seenCuPrice) throw new Error("Blocked: duplicate SetComputeUnitPrice.");
+            seenCuPrice = true;
+            cuPrice = view.getBigUint64(st.p, true);
+            st.p += 8;
+            if (cuPrice > MAX_SAFE_CU_PRICE) throw new Error("Blocked: priority fee exceeds browser safety cap.");
+            if (cuPrice !== BigInt(expectedCuPrice)) throw new Error("Blocked: priority fee does not match selected tier.");
+          } else {
+            throw new Error("Blocked: unapproved ComputeBudget instruction.");
+          }
+          programsUsed.add("ComputeBudget");
+        } else if (progKey === SPL_PROG || progKey === T22_PROG) {
+          programsUsed.add(progKey === T22_PROG ? "Token-2022" : "SPL Token");
+          const accLen = readCompactU16(txBytes, st);
+          if (accLen !== 3) throw new Error("Blocked: invalid CloseAccount account list.");
+          const accKey = keys[txBytes[st.p++]];
+          const destKey = keys[txBytes[st.p++]];
+          const authKey = keys[txBytes[st.p++]];
+          if (!allowedTargets.has(accKey)) throw new Error("Blocked: unexpected target account.");
+          if (seenTargets.has(accKey)) throw new Error("Blocked: duplicate CloseAccount target.");
+          seenTargets.add(accKey);
+          if (destKey !== expectedWallet) throw new Error("Blocked: rent destination is NOT your wallet.");
+          if (authKey !== expectedWallet) throw new Error("Blocked: close authority is NOT your wallet.");
+          const dataLen = readCompactU16(txBytes, st);
+          if (dataLen !== 1 || txBytes[st.p++] !== 9) {
+            throw new Error("Blocked: instruction is NOT CloseAccount (opcode 9).");
+          }
+        } else {
           throw new Error("Blocked: unapproved program " + progKey);
         }
-        programsUsed.add(progKey === T22_PROG ? "Token-2022" : "SPL Token");
-        const accLen = readCompactU16(txBytes, st);
-        if (accLen !== 3) throw new Error("Blocked: invalid CloseAccount account list.");
-        const accKey = keys[txBytes[st.p++]];
-        const destKey = keys[txBytes[st.p++]];
-        const authKey = keys[txBytes[st.p++]];
-        if (!allowedTargets.has(accKey)) throw new Error("Blocked: unexpected target account.");
-        if (destKey !== expectedWallet) throw new Error("Blocked: rent destination is NOT your wallet.");
-        if (authKey !== expectedWallet) throw new Error("Blocked: close authority is NOT your wallet.");
-        const dataLen = readCompactU16(txBytes, st);
-        if (dataLen !== 1 || txBytes[st.p++] !== 9) {
-          throw new Error("Blocked: instruction is NOT CloseAccount (opcode 9).");
-        }
       }
+
+      if (seenTargets.size !== allowedTargets.size) throw new Error("Blocked: missing CloseAccount instruction.");
+      if (expectCb && (!seenCuLimit || !seenCuPrice)) throw new Error("Blocked: incomplete ComputeBudget config.");
       if (st.p !== txBytes.length) throw new Error("Blocked: unexpected trailing bytes found.");
-      return { programs: Array.from(programsUsed).join(" + "), count: ixCount, destination: expectedWallet };
+
+      return {
+        programs: Array.from(programsUsed).join(" + "),
+        count: seenTargets.size,
+        destination: expectedWallet,
+        cuLimit,
+        cuPrice: Number(cuPrice),
+      };
     }
 
     async function prepareSlip() {
       const selected = getSelectedPubkeys();
+      const tier = document.getElementById("prioritySelect").value;
+      const expectedCuPrice = PRIORITY_MICRO_LAMPORTS[tier] || 0;
       const err = document.getElementById("slipErr"), btn = document.getElementById("prepareBtn"), txt = document.getElementById("prepareBtnText");
       err.style.display = "none";
       if (!selected.length) { err.textContent = "Select at least 1 empty account to prepare a Reclaim Slip."; err.style.display = "block"; return; }
@@ -548,17 +606,21 @@
       try {
         const res = await fetch("/api/prepare", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ wallet: currentWallet, accounts: selected })
+          body: JSON.stringify({ wallet: currentWallet, accounts: selected, priority_tier: tier })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Could not prepare Reclaim Slip.");
         const txBytes = b64ToBytes(data.transaction_base64);
-        const check = verifyCloseTxBytes(txBytes, currentWallet, data.accounts);
+        const check = verifyCloseTxBytes(txBytes, currentWallet, data.accounts, expectedCuPrice);
 
         preparedTxBytes = txBytes; preparedMeta = data;
         document.getElementById("vPrograms").textContent = check.programs;
         document.getElementById("vInstr").textContent = check.count + "x CloseAccount (op 9)";
         document.getElementById("vDest").textContent = shortAddr(check.destination);
+        document.getElementById("vFee").textContent = check.cuPrice > 0
+          ? `${check.cuLimit.toLocaleString()} CU @ ${check.cuPrice.toLocaleString()} µL (~${(data.estimated_fee_lamports / 1e9).toFixed(6)} SOL)`
+          : "Normal (0.000005 SOL base)";
+
         const bn = document.getElementById("batchNote");
         if (data.remaining_count > 0) {
           bn.textContent = "Batching 15 accounts per tx. After claiming, scan again for the remaining " + data.remaining_count + ".";
